@@ -52,14 +52,20 @@ private final class SaveShortcutMonitor: NSObject {
 struct ContentView: View {
     @EnvironmentObject private var fileExplorer: FileExplorerService
     @EnvironmentObject private var sessionState: SessionStateService
+    @EnvironmentObject private var openRequests: OpenRequestService
+    @EnvironmentObject private var config: ConfigService
     @StateObject private var primaryTabs = TabManager()
     @StateObject private var secondaryTabs = TabManager()
     @State private var isSplit = false
     @State private var hasRestoredTabs = false
     @State private var sidebarWidth: CGFloat = 220
     @State private var saveMonitor = SaveShortcutMonitor()
+    /// Tracks a tab pending close-confirmation (external tabs only).
+    @State private var tabPendingClose: Tab?
     @AppStorage("windowMaterial") private var windowMaterial: String = "frosted"
     @AppStorage("backgroundOpacity") private var backgroundOpacity: Double = 0.85
+    @AppStorage("config_open_external_files_in_new_tab") private var openExternalFilesInNewTab: Bool = true
+    @AppStorage("config_require_external_tab_close_prompt") private var requireExternalTabClosePrompt: Bool = true
 
     var body: some View {
         NavigationSplitView {
@@ -90,7 +96,8 @@ struct ContentView: View {
             EditorSplitView(
                 primaryTabManager: primaryTabs,
                 isSplit: $isSplit,
-                secondaryTabManager: secondaryTabs
+                secondaryTabManager: secondaryTabs,
+                closeTab: requestCloseTab
             )
             .background(Color.clear)
             .paneMaterial()
@@ -110,6 +117,12 @@ struct ContentView: View {
         .suppressKeyboardShortcuts([
             ("t", [.command]),  // ⌘T — do nothing
         ])
+        // The system delivers a security-scoped URL here when the user
+        // double-clicks a .md file in Finder or chooses "Open With → Marker".
+        // Queue it; the pendingURLs drain below opens it in a tab.
+        .onOpenURL { url in
+            openRequests.enqueue(url)
+        }
         // Wire session state into tab managers for persistence
         .onAppear {
             primaryTabs.sessionState = sessionState
@@ -192,7 +205,39 @@ struct ContentView: View {
             hasRestoredTabs = true
             restoreTabsAndDrafts()
         }
-        // Window-level chrome and blur (glass mode via CGS private API)
+        // Drain system-opened file requests (Finder double-click, "Open With")
+        // into the primary tab manager. External files open in a new tab and
+        // are not added to the sidebar tree.
+        .onReceive(openRequests.$pendingURLs) { urls in
+            guard !urls.isEmpty else { return }
+            for url in urls {
+                primaryTabs.openExternalFile(at: url)
+                openRequests.consume(url)
+                os_log(.debug, log: shortcutLog, "opened external file in tab: %{public}s", url.path)
+            }
+        }
+        // Confirmation prompt when closing an external (out-of-sidebar) tab.
+        .alert("Close external file?",
+               isPresented: Binding(
+                   get: { tabPendingClose != nil },
+                   set: { if !$0 { tabPendingClose = nil } }
+               )) {
+            Button("Close Tab", role: .destructive) {
+                if let tab = tabPendingClose {
+                    primaryTabs.closeTab(tab.id)
+                    tabPendingClose = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                tabPendingClose = nil
+            }
+        } message: {
+            if let tab = tabPendingClose {
+                Text("\"\(tab.title)\" was opened from outside your sidebar folder "
+                     + "and is not shown there. Closing it only removes the tab.")
+            }
+        }
+        // Window-level chrome (transparency, titlebar)
         .background(WindowAccessor { window in
             configureWindow(window)
         })
@@ -213,9 +258,21 @@ struct ContentView: View {
     }
 
     private func closeActiveTab() {
-        if let id = primaryTabs.activeTabId {
-            primaryTabs.closeTab(id)
+        if let id = primaryTabs.activeTabId,
+           let tab = primaryTabs.tabs.first(where: { $0.id == id }) {
+            requestCloseTab(tab)
         }
+    }
+
+    /// Close a tab, confirming first if it is an external (out-of-sidebar) tab
+    /// and the config requires a prompt. The config flag can disable the
+    /// prompt entirely (see `ConfigService.requireExternalTabClosePrompt`).
+    private func requestCloseTab(_ tab: Tab) {
+        if tab.isExternal, requireExternalTabClosePrompt {
+            tabPendingClose = tab
+            return
+        }
+        primaryTabs.closeTab(tab.id)
     }
 
     /// Show a save panel for an untitled tab.
@@ -333,8 +390,10 @@ struct ContentView: View {
     }
     // MARK: - Window chrome
 
-    /// Configure window-level properties: titlebar appearance, material, and blur.
-    /// Called every time the window material or opacity changes.
+    /// Configure window-level properties: titlebar appearance, transparency, and material.
+    /// On macOS 27+ the blur is handled per-pane by `PaneMaterialModifier` via
+    /// `NSVisualEffectView` — the window itself is transparent so the effect
+    /// composites against content behind it.
     private func configureWindow(_ window: NSWindow?) {
         guard let window else { return }
 
@@ -345,19 +404,13 @@ struct ContentView: View {
         case "opaque":
             window.isOpaque = true
             window.backgroundColor = .windowBackgroundColor
-            WindowBlur.removeGlassBlur(from: window)
 
-        case "glass":
+        default:
+            // frosted / glass: transparent window so the per-pane
+            // VisualEffectView can blur content behind the window via
+            // .behindWindow blending.
             window.isOpaque = false
-            // Near-transparent white lets the window-server compositor apply
-            // the glass blur against content behind the window.
-            window.backgroundColor = NSColor.white.withAlphaComponent(0.001)
-            WindowBlur.applyGlassBlur(to: window)
-
-        default: // "frosted"
-            window.isOpaque = false
-            window.backgroundColor = NSColor.white.withAlphaComponent(0.001)
-            WindowBlur.removeGlassBlur(from: window)
+            window.backgroundColor = .clear
         }
     }
 }
@@ -412,13 +465,13 @@ private enum SaveErrorAlert {
 
 /// Applies the user's selected window material (frosted/glass/opaque) to a pane.
 /// Each pane gets its own `VisualEffectView` with `state: .active` so the blur
-/// stays visible even when the window is not the key window (matching Scrap's behavior).
+/// stays visible even when the window is not the key window.
 struct PaneMaterialModifier: ViewModifier {
     @AppStorage("windowMaterial") private var windowMaterial: String = "frosted"
     @AppStorage("backgroundOpacity") private var backgroundOpacity: Double = 0.85
 
-    /// If true, this pane is the sidebar (and needs special handling in glass mode
-    /// to prevent the NavigationSplitView's column-level effects from dimming).
+    /// If true, this pane is the sidebar — uses `.sidebar` material to match
+    /// the system appearance and prevent NavigationSplitView column dimming.
     var isSidebar: Bool = false
 
     func body(content: Content) -> some View {
@@ -426,27 +479,18 @@ struct PaneMaterialModifier: ViewModifier {
             Group {
                 switch windowMaterial {
                 case "glass":
-                    if isSidebar {
-                        // Sidebar in glass mode: uses VisualEffectView with .active
-                        // state so the sidebar never dims when the window loses focus.
-                        // The .sidebar material matches the system sidebar appearance
-                        // while compositing over the window-level CGS blur.
-                        VisualEffectView(
-                            material: .sidebar,
-                            blending: .behindWindow,
-                            state: .active
-                        )
-                    } else {
-                        // Detail/editor in glass mode: transparent with tint overlay.
-                        // The window-level CGS blur (set via WindowBlur.applyGlassBlur
-                        // in configureWindow) provides the glass effect. No
-                        // VisualEffectView here — that would double-blur.
-                        Color.clear
-                            .overlay(
-                                Color(nsColor: .windowBackgroundColor)
-                                    .opacity(backgroundOpacity)
-                            )
-                    }
+                    // Glass mode uses the system material with a tint overlay.
+                    // On macOS 27+ the behind-window blur is handled natively
+                    // by NSVisualEffectView — no private CGS API needed.
+                    VisualEffectView(
+                        material: isSidebar ? .sidebar : .underWindowBackground,
+                        blending: .behindWindow,
+                        state: .active
+                    )
+                    .overlay(
+                        Color(nsColor: .windowBackgroundColor)
+                            .opacity(backgroundOpacity)
+                    )
 
                 case "opaque":
                     Color(nsColor: .windowBackgroundColor)
@@ -469,8 +513,8 @@ struct PaneMaterialModifier: ViewModifier {
 extension View {
     /// Wraps the view in a material-aware pane background matching the current
     /// window material setting. The effect stays active when the window loses focus.
-    /// - Parameter isSidebar: Pass `true` for the sidebar pane to get special
-    ///   handling in glass mode (prevents NavigationSplitView column dimming).
+    /// - Parameter isSidebar: Pass `true` for the sidebar pane to use the
+    ///   `.sidebar` material instead of `.underWindowBackground`.
     func paneMaterial(isSidebar: Bool = false) -> some View {
         modifier(PaneMaterialModifier(isSidebar: isSidebar))
     }

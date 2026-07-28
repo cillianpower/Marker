@@ -11,12 +11,16 @@ import SwiftUI
 struct MarkerApp: App {
     @StateObject private var fileExplorer = FileExplorerService()
     @StateObject private var sessionState = SessionStateService()
+    @StateObject private var openRequests = OpenRequestService()
+    @StateObject private var config = ConfigService()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(fileExplorer)
                 .environmentObject(sessionState)
+                .environmentObject(openRequests)
+                .environmentObject(config)
                 .onAppear {
                     restoreLastDirectory()
                 }
@@ -52,6 +56,10 @@ struct MarkerApp: App {
         .windowResizability(.contentMinSize)
 
         // ── Settings ──
+        // SettingsView uses @AppStorage exclusively — zero dependency on
+        // ConfigService, avoiding cross-scene ObservableObject deadlocks.
+        // ConfigService caches config.toml values to the same UserDefaults
+        // keys so SettingsView picks up the correct initial state.
         Settings {
             SettingsView()
         }
