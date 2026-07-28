@@ -11,6 +11,8 @@ import MarkdownEngine
 /// One side of the editor split. Contains a tab bar and the active editor.
 struct EditorPaneView: View {
     @ObservedObject var tabManager: TabManager
+    /// Closure invoked when a tab's close button is pressed.
+    var closeTab: (Tab) -> Void = { _ in }
 
     private let config: MarkdownEditorConfiguration = {
         var config = MarkdownEditorConfiguration()
@@ -26,7 +28,11 @@ struct EditorPaneView: View {
                 TabBarView(
                     tabs: tabManager.tabs,
                     activeTabId: $tabManager.activeTabId,
-                    closeTab: { tabManager.closeTab($0) }
+                    closeTab: { id in
+                        if let tab = tabManager.tabs.first(where: { $0.id == id }) {
+                            closeTab(tab)
+                        }
+                    }
                 )
                 .dividerBelow()
             }
@@ -69,13 +75,15 @@ struct EditorPaneView: View {
 private struct EditorTabContentView: View {
     @ObservedObject var tab: Tab
     let config: MarkdownEditorConfiguration
+    @AppStorage("editorFontName") private var fontName: String = "SF Pro"
+    @AppStorage("editorFontSize") private var fontSize: Double = 16
 
     var body: some View {
         NativeTextViewWrapper(
             text: $tab.text,
             configuration: config,
-            fontName: "SF Pro",
-            fontSize: 16,
+            fontName: fontName,
+            fontSize: fontSize,
             documentId: tab.documentId,
             isEditable: true
         )

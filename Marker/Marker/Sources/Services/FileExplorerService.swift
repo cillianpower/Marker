@@ -19,13 +19,28 @@ struct FileNode: Identifiable, Hashable {
     let url: URL
     let name: String
     let isDirectory: Bool
+    let modificationDate: Date?
+    let creationDate: Date?
     var children: [FileNode]?
 
-    init(url: URL, isDirectory: Bool, children: [FileNode]?) {
+    /// Display name with .md / .markdown extension stripped.
+    /// Non-markdown extensions (e.g. .txt) are kept.
+    var displayName: String {
+        let ext = url.pathExtension.lowercased()
+        if isDirectory { return name }
+        if ext == "md" || ext == "markdown" {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        return name
+    }
+
+    init(url: URL, isDirectory: Bool, modificationDate: Date?, creationDate: Date?, children: [FileNode]?) {
         self.id = url.path
         self.url = url
         self.name = url.lastPathComponent
         self.isDirectory = isDirectory
+        self.modificationDate = modificationDate
+        self.creationDate = creationDate
         self.children = children
     }
 
@@ -38,6 +53,14 @@ struct FileNode: Identifiable, Hashable {
     }
 }
 
+// MARK: - Sort options
+
+enum SortOption: String, CaseIterable {
+    case name = "Name"
+    case dateModified = "Date Modified"
+    case dateCreated = "Date Created"
+}
+
 // MARK: - Service
 
 /// Watches a directory and publishes a tree of markdown/text files.
@@ -46,6 +69,16 @@ final class FileExplorerService: ObservableObject {
     @Published var rootURL: URL?
     /// Recursive tree of markdown/text files, directories with children.
     @Published var tree: [FileNode] = []
+    /// Sort order for the file tree.
+    @Published var sortOption: SortOption = .name {
+        didSet {
+            guard let root = rootURL else { return }
+            let newTree = buildFileTree(at: root)
+            DispatchQueue.main.async {
+                self.tree = newTree
+            }
+        }
+    }
 
     /// Session state persistence (bookmarks, tabs, etc.).
     /// Injected from the app-level owner to maintain a single instance.
@@ -115,21 +148,58 @@ final class FileExplorerService: ObservableObject {
         do {
             contents = try FileManager.default.contentsOfDirectory(
                 at: url,
-                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                includingPropertiesForKeys: [
+                    .isDirectoryKey, .isRegularFileKey,
+                    .contentModificationDateKey, .creationDateKey
+                ],
                 options: [.skipsHiddenFiles]
             )
         } catch {
             return []
         }
 
-        let sorted = contents.sorted { lhs, rhs in
+        // Split into directories and files, sort each group, then put
+        // directories first.
+        var dirs: [URL] = []
+        var files: [URL] = []
+        for itemURL in contents {
+            let isDir = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir { dirs.append(itemURL) } else { files.append(itemURL) }
+        }
+
+        let sortByName: (URL, URL) -> Bool = { lhs, rhs in
             lhs.lastPathComponent.localizedCaseInsensitiveCompare(rhs.lastPathComponent) == .orderedAscending
         }
+        let sortByDateMod: (URL, URL) -> Bool = { lhs, rhs in
+            let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return lhsDate > rhsDate
+        }
+        let sortByDateCreate: (URL, URL) -> Bool = { lhs, rhs in
+            let lhsDate = (try? lhs.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            let rhsDate = (try? rhs.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            return lhsDate > rhsDate
+        }
+
+        let comparator: (URL, URL) -> Bool = {
+            switch sortOption {
+            case .name: return sortByName
+            case .dateModified: return sortByDateMod
+            case .dateCreated: return sortByDateCreate
+            }
+        }()
+
+        dirs.sort(by: comparator)
+        files.sort(by: comparator)
+        let sorted = dirs + files
 
         return sorted.compactMap { itemURL in
             guard let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey]),
                   let isDir = values.isDirectory
             else { return nil }
+
+            let modDate = values.contentModificationDate
+            let createDate = values.creationDate
 
             if isDir {
                 // Skip packages and bundle directories
@@ -137,12 +207,12 @@ final class FileExplorerService: ObservableObject {
                 let children = buildFileTree(at: itemURL, depth: depth + 1)
                 // Prune empty directories
                 guard !children.isEmpty else { return nil }
-                return FileNode(url: itemURL, isDirectory: true, children: children)
+                return FileNode(url: itemURL, isDirectory: true, modificationDate: modDate, creationDate: createDate, children: children)
             } else {
                 guard values.isRegularFile == true else { return nil }
                 let ext = itemURL.pathExtension.lowercased()
                 guard ext == "md" || ext == "txt" || ext == "markdown" else { return nil }
-                return FileNode(url: itemURL, isDirectory: false, children: nil)
+                return FileNode(url: itemURL, isDirectory: false, modificationDate: modDate, creationDate: createDate, children: nil)
             }
         }
     }
@@ -159,6 +229,56 @@ final class FileExplorerService: ObservableObject {
               let isPkg = values.isPackage
         else { return false }
         return isPkg
+    }
+
+    // MARK: - File operations
+
+    /// Create an empty .md file inside the given directory URL and refresh the tree.
+    /// Create an empty .md file inside the given directory URL and refresh the tree.
+    /// Returns the created file URL so callers can open it immediately.
+    @discardableResult
+    func createFile(named name: String, in directoryURL: URL) -> URL? {
+        let filename = name.hasSuffix(".md") ? name : "\(name).md"
+        let fileURL = directoryURL.appendingPathComponent(filename)
+        do {
+            try "".write(to: fileURL, atomically: true, encoding: .utf8)
+            refreshTree()
+            return fileURL
+        } catch {
+            os_log(.error, log: fileExplorerLog, "createFile failed: %{public}s", error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// Move the given file or directory to the Trash and refresh the tree.
+    func deleteItem(at url: URL) {
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            refreshTree()
+        } catch {
+            os_log(.error, log: fileExplorerLog, "deleteItem failed: %{public}s", error.localizedDescription)
+        }
+    }
+
+    /// Rename the given file or directory and refresh the tree.
+    func renameItem(at url: URL, to newName: String) {
+        let parent = url.deletingLastPathComponent()
+        let newURL = parent.appendingPathComponent(newName)
+        do {
+            try FileManager.default.moveItem(at: url, to: newURL)
+            refreshTree()
+        } catch {
+            os_log(.error, log: fileExplorerLog, "renameItem failed: %{public}s", error.localizedDescription)
+        }
+    }
+
+    /// Rebuild the tree from the current root URL.
+    private func refreshTree() {
+        guard let root = rootURL else { return }
+        let newTree = buildFileTree(at: root)
+        DispatchQueue.main.async {
+            self.tree = newTree
+        }
     }
 
     // MARK: - File system watching

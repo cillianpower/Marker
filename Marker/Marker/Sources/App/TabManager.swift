@@ -83,6 +83,28 @@ final class TabManager: ObservableObject {
         return tab
     }
 
+    /// Open a file that lives outside the sidebar root (system-opened:
+    /// double-clicked in Finder, dragged in, or opened via "Open With").
+    /// Opens in a new tab (never reusing the active tab, since the active tab
+    /// may hold unsaved work on a different file) and marks it external so it
+    /// is saved with its own per-file security scope and is not shown in the
+    /// sidebar.
+    /// - Parameter url: The security-scoped file URL handed over by the system.
+    @discardableResult
+    func openExternalFile(at url: URL) -> Tab {
+        let resolved = (url.path as NSString).standardizingPath
+        // Reuse an existing tab for the same external file (switch to it).
+        if let existing = tabs.first(where: { $0.path == resolved }) {
+            activeTabId = existing.id
+            return existing
+        }
+        let tab = Tab(externalURL: url)
+        tabs.append(tab)
+        activeTabId = tab.id
+        persistTabList()
+        return tab
+    }
+
     /// Open an untitled scratch tab.
     @discardableResult
     func openUntitled() -> Tab {

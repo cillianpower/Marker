@@ -10,117 +10,74 @@ import AppKit
 
 /// Settings window for Marker.
 ///
-/// Uses a flat Picker-based pane switcher instead of TabView — TabView inside
-/// a macOS 15 `Settings` scene can deadlock during VStack/Toggle layout.
-/// @AppStorage is used for all values (zero ObservableObject dependencies)
-/// to avoid cross-scene subscription deadlocks with the main WindowGroup.
+/// macOS 15 Settings scene has a known deadlock with VStack / Form / TabView
+/// layout.  The only reliable workaround is a flat List — no nested container
+/// views, no segmented pickers, no ZStack opacity tricks.
 struct SettingsView: View {
     @AppStorage("windowMaterial") private var windowMaterial: String = "frosted"
     @AppStorage("backgroundOpacity") private var backgroundOpacity: Double = 0.85
     @AppStorage("config_open_external_files_in_new_tab") private var openExternalFilesInNewTab: Bool = true
     @AppStorage("config_require_external_tab_close_prompt") private var requireExternalTabClosePrompt: Bool = true
-    @State private var selectedPane: String = "Appearance"
+    @AppStorage("editorFontName") private var editorFontName: String = "SF Pro"
+    @AppStorage("editorFontSize") private var editorFontSize: Double = 16
 
-    private let panes = ["Appearance", "Files"]
+    private let fontFamilies = ["SF Pro", "SF Mono", "SF Pro Rounded", "New York", "Georgia", "Palatino", "Times New Roman", "Helvetica", "Helvetica Neue", "Menlo", "Monaco", "Courier"]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Picker("", selection: $selectedPane) {
-                ForEach(panes, id: \.self) { pane in
-                    Text(pane).tag(pane)
+        List {
+            // ── Appearance ──
+            Section {
+                Picker("Window material", selection: $windowMaterial) {
+                    Text("Frosted (blur)").tag("frosted")
+                    Text("Glass").tag("glass")
+                    Text("Opaque").tag("opaque")
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 12)
 
-            Divider()
-                .padding(.horizontal, 20)
-
-            if selectedPane == "Appearance" {
-                appearancePane
-            } else {
-                filesPane
-            }
-        }
-        .frame(width: 380, height: 200)
-    }
-
-    // MARK: - Appearance pane
-
-    private var appearancePane: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Window Material")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Picker("", selection: $windowMaterial) {
-                Text("Frosted (blur)").tag("frosted")
-                Text("Glass").tag("glass")
-                Text("Opaque").tag("opaque")
-            }
-            .pickerStyle(.radioGroup)
-            .labelsHidden()
-
-            if windowMaterial == "glass" {
-                HStack {
-                    Text("Opacity")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Slider(value: $backgroundOpacity, in: 0...1, step: 0.05)
-                    Text("\(Int(backgroundOpacity * 100))%")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 32, alignment: .trailing)
-                }
-            }
-
-            Spacer()
-
-            HStack {
-                Text("Settings apply instantly and persist between launches.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button("Reset") {
-                    withAnimation {
-                        windowMaterial = "frosted"
-                        backgroundOpacity = 0.85
+                if windowMaterial == "glass" {
+                    HStack {
+                        Text("Opacity")
+                        Slider(value: $backgroundOpacity, in: 0...1, step: 0.05)
+                        Text("\(Int(backgroundOpacity * 100))%")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, alignment: .trailing)
                     }
                 }
-                .controlSize(.small)
-                .buttonStyle(.link)
-                .font(.footnote)
+            } header: {
+                Text("Appearance")
+            }
+
+            // ── Editor ──
+            Section {
+                Picker("Font family", selection: $editorFontName) {
+                    ForEach(fontFamilies, id: \.self) { family in
+                        Text(family).tag(family)
+                    }
+                }
+
+                Picker("Font size", selection: Binding(
+                    get: { Int(editorFontSize) },
+                    set: { editorFontSize = Double($0) }
+                )) {
+                    ForEach(Array(10...32), id: \.self) { size in
+                        Text("\(size) pt").tag(size)
+                    }
+                }
+            } header: {
+                Text("Editor")
+            }
+
+            // ── Files ──
+            Section {
+                Toggle("Open external files in a new tab",
+                       isOn: $openExternalFilesInNewTab)
+
+                Toggle("Confirm before closing external tabs",
+                       isOn: $requireExternalTabClosePrompt)
+            } header: {
+                Text("Files")
             }
         }
-        .padding(20)
-    }
-
-    // MARK: - Files pane
-
-    private var filesPane: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Opening Files")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Toggle("Open external files in a new tab",
-                   isOn: $openExternalFilesInNewTab)
-
-            Toggle("Confirm before closing external tabs",
-                   isOn: $requireExternalTabClosePrompt)
-
-            Text("These settings can also be set in Marker's config file "
-                 + "(config.toml), which takes precedence.")
-                .font(.footnote)
-                .foregroundStyle(.tertiary)
-
-            Spacer()
-        }
-        .padding(20)
+        .listStyle(.sidebar)
     }
 }
 

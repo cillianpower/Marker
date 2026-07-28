@@ -72,6 +72,7 @@ struct ContentView: View {
             FileExplorerView(
                 service: fileExplorer,
                 activeTabId: $primaryTabs.activeTabId,
+                activeFilePath: primaryTabs.activeTab?.path,
                 openFile: { path in
                     primaryTabs.openFileSmart(at: path)
                 },
@@ -405,8 +406,21 @@ struct ContentView: View {
             window.isOpaque = true
             window.backgroundColor = .windowBackgroundColor
 
+        case "glass":
+            // Liquid glass: transparent window with near-clear background.
+            // Ghostty uses near-transparent white — not .clear — to get a
+            // look that matches Terminal.app and allows window-server blur.
+            window.isOpaque = false
+            window.backgroundColor = NSColor.white.withAlphaComponent(0.001)
+            // On macOS < 26, apply the private CGS blur API as a fallback.
+            if #available(macOS 26.0, *) {
+                // NSGlassEffectView handles the blur, nothing extra needed.
+            } else {
+                WindowBlur.applyGlassBlur(to: window)
+            }
+
         default:
-            // frosted / glass: transparent window so the per-pane
+            // frosted: transparent window so the per-pane
             // VisualEffectView can blur content behind the window via
             // .behindWindow blending.
             window.isOpaque = false
@@ -479,17 +493,12 @@ struct PaneMaterialModifier: ViewModifier {
             Group {
                 switch windowMaterial {
                 case "glass":
-                    // Glass mode uses the system material with a tint overlay.
-                    // On macOS 27+ the behind-window blur is handled natively
-                    // by NSVisualEffectView — no private CGS API needed.
-                    VisualEffectView(
-                        material: isSidebar ? .sidebar : .underWindowBackground,
-                        blending: .behindWindow,
-                        state: .active
-                    )
-                    .overlay(
-                        Color(nsColor: .windowBackgroundColor)
-                            .opacity(backgroundOpacity)
+                    // True liquid glass via NSGlassEffectView (macOS 26+).
+                    // On pre-26, falls back to the private CGS blur API
+                    // applied at the window level in configureWindow().
+                    GlassEffectView(
+                        style: .regular,
+                        tintOpacity: backgroundOpacity
                     )
 
                 case "opaque":

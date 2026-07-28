@@ -22,13 +22,49 @@ final class Tab: ObservableObject, Identifiable {
     @Published var frontMatter: FrontMatter?
     @Published var tags: [String] = []
 
+    /// `true` when this tab was opened from outside the sidebar's root
+    /// directory (e.g. double-clicked in Finder, dragged from outside, or
+    /// opened via a system "Open With"). Such tabs are not shown in the
+    /// file-tree sidebar and rely on their own per-file security scope rather
+    /// than the directory's scoped bookmark.
+    let isExternal: Bool
+
+    /// For externally-opened files, the original URL handed to us by the
+    /// system. macOS grants this URL a security scope that lets us read/write
+    /// it in place even under App Sandbox. `nil` for files inside the sidebar
+    /// root (those use the directory's scoped bookmark instead).
+    private let securityScopedFileURL: URL?
+
     private var savedText: String
 
-    init(path: String?) {
+    convenience init(path: String?) {
+        self.init(path: path, isExternal: false, securityScopedFileURL: nil)
+    }
+
+    /// Open a file by URL that lives outside the sidebar root (system-opened).
+    /// The URL is assumed to already be security-scoped by the system (as
+    /// passed to `onOpenURL` / drag-and-drop). We start its scope immediately
+    /// so the file can be read/written in place.
+    /// - Parameter url: The file URL to open.
+    convenience init(externalURL url: URL) {
+        self.init(path: url.path, isExternal: true, securityScopedFileURL: url)
+    }
+
+    private init(path: String?, isExternal: Bool, securityScopedFileURL: URL?) {
         let uuid = UUID().uuidString
         self.id = uuid
         self.documentId = uuid
         self.path = path
+        self.isExternal = isExternal
+        self.securityScopedFileURL = securityScopedFileURL
+
+        // For external files, activate the security scope before touching disk.
+        let scopeActive = securityScopedFileURL?.startAccessingSecurityScopedResource() ?? false
+        if isExternal, !scopeActive {
+            os_log(.error, log: saveLog, "external tab: failed to start security scope for %{public}s",
+                   securityScopedFileURL?.path ?? "nil")
+        }
+
         let loaded: String
         if let path = path, let data = try? String(contentsOfFile: path, encoding: .utf8) {
             loaded = data
@@ -84,7 +120,8 @@ final class Tab: ObservableObject, Identifiable {
     /// Returns `false` if the tab has no path (untitled) — the caller should
     /// prompt for a save location via NSSavePanel and call `save(to:)` instead.
     /// - Parameter securityScopedRoot: root directory URL with an active security
-    ///   scope, passed to SavePipeline to assert at write time.
+    ///   scope, passed to SavePipeline to assert at write time. Ignored for
+    /// externally-opened tabs, which carry their own per-file scope.
     func save(securityScopedRoot: URL? = nil) throws -> Bool {
         guard let path = path else {
             os_log(.debug, log: saveLog, "save: no path — untitled tab")
@@ -92,7 +129,10 @@ final class Tab: ObservableObject, Identifiable {
         }
         os_log(.debug, log: saveLog, "save: writing %{public}s (%d chars, preview: %{public}s)",
                path, text.count, String(text.prefix(60)))
-        try SavePipeline.write(text, to: URL(fileURLWithPath: path), securityScopedRoot: securityScopedRoot)
+        // Externally-opened files use their own per-file security scope rather
+        // than the sidebar directory's scope.
+        let scopeURL = isExternal ? securityScopedFileURL : securityScopedRoot
+        try SavePipeline.write(text, to: URL(fileURLWithPath: path), securityScopedRoot: scopeURL)
         savedText = text
         isDirty = false
         reparseMetadata()
@@ -102,11 +142,13 @@ final class Tab: ObservableObject, Identifiable {
 
     /// Save the current text to a specific file URL and update the tab's path.
     /// - Parameter securityScopedRoot: root directory URL with an active security
-    ///   scope, passed to SavePipeline to assert at write time.
+    ///   scope, passed to SavePipeline to assert at write time. Ignored for
+    /// externally-opened tabs, which carry their own per-file scope.
     func save(to url: URL, securityScopedRoot: URL? = nil) throws {
         os_log(.debug, log: saveLog, "save(to:): %{public}s (%d chars, preview: %{public}s)",
                url.path, text.count, String(text.prefix(60)))
-        try SavePipeline.write(text, to: url, securityScopedRoot: securityScopedRoot)
+        let scopeURL = isExternal ? securityScopedFileURL : securityScopedRoot
+        try SavePipeline.write(text, to: url, securityScopedRoot: scopeURL)
         path = url.path
         savedText = text
         isDirty = false
@@ -137,6 +179,18 @@ final class Tab: ObservableObject, Identifiable {
             title = URL(fileURLWithPath: path).lastPathComponent
         } else {
             title = "Untitled"
+        }
+    }
+
+    // MARK: - Security scope lifecycle
+
+    /// Release the per-file security scope when the tab is discarded.
+    /// Balances the `startAccessingSecurityScopedResource()` performed in the
+    /// designated initializer for externally-opened files.
+    deinit {
+        if isExternal, let url = securityScopedFileURL {
+            url.stopAccessingSecurityScopedResource()
+            os_log(.debug, log: saveLog, "deinit: stopped security scope for %{public}s", url.path)
         }
     }
 }
