@@ -273,7 +273,7 @@ final class FileExplorerService: ObservableObject {
     }
 
     /// Rebuild the tree from the current root URL.
-    private func refreshTree() {
+    func refreshTree() {
         guard let root = rootURL else { return }
         let newTree = buildFileTree(at: root)
         DispatchQueue.main.async {

@@ -83,37 +83,17 @@ struct ContentView: View {
             .scrollContentBackground(.hidden)
             .paneMaterial(isSidebar: true)
             .navigationSplitViewColumnWidth(min: 180, ideal: sidebarWidth, max: 300)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        openDirectoryPanel()
-                    } label: {
-                        Image(systemName: "folder")
-                    }
-                    .help("Open Directory (⌘O)")
-                }
-            }
         } detail: {
             EditorSplitView(
                 primaryTabManager: primaryTabs,
                 isSplit: $isSplit,
                 secondaryTabManager: secondaryTabs,
-                closeTab: requestCloseTab
+                closeTab: requestCloseTab,
+                reorderPrimaryTab: { s, d in primaryTabs.reorderTab(from: s, to: d) },
+                reorderSecondaryTab: { s, d in secondaryTabs.reorderTab(from: s, to: d) }
             )
             .background(Color.clear)
             .paneMaterial()
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    splitButton
-                        .disabled(primaryTabs.tabs.isEmpty || (primaryTabs.tabs.count < 2 && !isSplit))
-                }
-                ToolbarItem(placement: .automatic) {
-                    newTabButton
-                }
-                ToolbarItem(placement: .automatic) {
-                    saveButton
-                }
-            }
         }
         .suppressKeyboardShortcuts([
             ("t", [.command]),  // ⌘T — do nothing
@@ -349,46 +329,6 @@ struct ContentView: View {
         sessionState.pruneOrphanedDrafts(keep: restoredIds)
     }
 
-    // MARK: - Toolbar buttons
-
-    @ViewBuilder
-    private var splitButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                isSplit.toggle()
-            }
-        } label: {
-            Image(systemName: isSplit ? "rectangle.split.1x2" : "rectangle.split.2x1")
-        }
-        .help(isSplit ? "Close Split" : "Split View")
-    }
-
-    @ViewBuilder
-    private var newTabButton: some View {
-        Button {
-            primaryTabs.openUntitled()
-        } label: {
-            Image(systemName: "plus")
-        }
-        .help("New Tab")
-    }
-
-    @ViewBuilder
-    private var saveButton: some View {
-        Button {
-            fileExplorer.retainSecurityScope()
-            defer { fileExplorer.releaseSecurityScope() }
-            do {
-                try primaryTabs.saveActiveTab(securityScopedRoot: fileExplorer.scopedURL)
-            } catch {
-                SaveErrorAlert.show(error, filename: primaryTabs.activeTab?.title ?? "unknown", sessionState: sessionState)
-            }
-        } label: {
-            Image(systemName: "square.and.arrow.down")
-        }
-        .help("Save")
-        .disabled(primaryTabs.activeTab?.isDirty != true)
-    }
     // MARK: - Window chrome
 
     /// Configure window-level properties: titlebar appearance, transparency, and material.

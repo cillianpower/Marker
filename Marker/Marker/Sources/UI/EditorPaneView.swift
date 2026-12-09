@@ -8,11 +8,14 @@
 import SwiftUI
 import MarkdownEngine
 
-/// One side of the editor split. Contains a tab bar and the active editor.
+/// One side of the editor split. Contains a compact tab bar
+/// and the active editor.
 struct EditorPaneView: View {
     @ObservedObject var tabManager: TabManager
     /// Closure invoked when a tab's close button is pressed.
     var closeTab: (Tab) -> Void = { _ in }
+    /// Closure invoked when tabs are reordered via drag-and-drop.
+    var reorderTab: (IndexSet, Int) -> Void = { _, _ in }
 
     private let config: MarkdownEditorConfiguration = {
         var config = MarkdownEditorConfiguration()
@@ -32,18 +35,15 @@ struct EditorPaneView: View {
                         if let tab = tabManager.tabs.first(where: { $0.id == id }) {
                             closeTab(tab)
                         }
-                    }
+                    },
+                    reorderTab: reorderTab
                 )
-                .dividerBelow()
             }
 
             if let tab = tabManager.activeTab {
                 EditorTabContentView(tab: tab, config: config)
             } else {
                 emptyState
-                    // Ensure the empty state doesn't overlap window traffic lights
-                    // when no tab bar is visible.
-                    .padding(.top, tabManager.tabs.isEmpty ? 8 : 0)
             }
         }
         .background(Color.clear)
@@ -68,6 +68,8 @@ struct EditorPaneView: View {
     }
 }
 
+// MARK: - Editor tab content
+
 /// The actual editor for a single tab. Tracks text edits for dirty state.
 /// Each document gets its own NSViewRepresentable via `.id(tab.documentId)`,
 /// preventing the engine's coordinator from being recycled across different tabs
@@ -91,25 +93,5 @@ private struct EditorTabContentView: View {
         .onChange(of: tab.text) { _, _ in
             tab.markEdited()
         }
-    }
-}
-
-// MARK: - Divider helper
-
-private struct DividerModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .overlay(
-                Rectangle()
-                    .frame(height: 1)
-                    .foregroundStyle(.separator.opacity(0.5)),
-                alignment: .bottom
-            )
-    }
-}
-
-extension View {
-    fileprivate func dividerBelow() -> some View {
-        modifier(DividerModifier())
     }
 }

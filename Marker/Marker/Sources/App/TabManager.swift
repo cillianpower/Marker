@@ -8,6 +8,7 @@
 import Foundation
 import Combine
 import OSLog
+import SwiftUI
 
 private let tabManagerLog = OSLog(subsystem: "com.marker.app", category: "tab-manager")
 
@@ -206,6 +207,12 @@ final class TabManager: ObservableObject {
     }
 
     // MARK: - Tab list persistence
+
+    /// Move a tab from one index to another.
+    func reorderTab(from source: IndexSet, to destination: Int) {
+        tabs.move(fromOffsets: source, toOffset: destination)
+        persistTabList()
+    }
 
     /// Persist the current tab list and active tab ID.
     func persistTabList() {

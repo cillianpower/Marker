@@ -22,6 +22,16 @@ final class Tab: ObservableObject, Identifiable {
     @Published var frontMatter: FrontMatter?
     @Published var tags: [String] = []
 
+    /// The current filename on disk (last path component), or "Untitled"
+    /// when no path is set. Unlike `title`, this is never derived from
+    /// front matter — it always reflects the filesystem name.
+    var filename: String {
+        if let path {
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+        return "Untitled"
+    }
+
     /// `true` when this tab was opened from outside the sidebar's root
     /// directory (e.g. double-clicked in Finder, dragged from outside, or
     /// opened via a system "Open With"). Such tabs are not shown in the
@@ -156,6 +166,39 @@ final class Tab: ObservableObject, Identifiable {
         os_log(.debug, log: saveLog, "save(to:): completed %{public}s", url.path)
     }
 
+    /// Rename the file on disk to `newName` and update this tab's path.
+    /// The tab's `title` is also updated to match the new filename (unless
+    /// a front-matter title is present, in which case `reparseMetadata()`
+    /// preserves it).
+    /// - Parameters:
+    ///   - newName: The new filename (including extension, e.g. "notes.md").
+    ///   - securityScopedRoot: Root directory URL with an active security
+    ///     scope. Ignored for externally-opened tabs.
+    func renameFile(to newName: String, securityScopedRoot: URL? = nil) throws {
+        guard let oldPath = path else {
+            os_log(.error, log: saveLog, "renameFile: no path — cannot rename untitled tab")
+            throw RenameError.noPath
+        }
+        let oldURL = URL(fileURLWithPath: oldPath)
+        let newURL = oldURL.deletingLastPathComponent().appendingPathComponent(newName)
+
+        // Externally-opened files use their own per-file security scope.
+        let scopeURL = isExternal ? securityScopedFileURL : securityScopedRoot
+        let scopeWasStarted = scopeURL?.startAccessingSecurityScopedResource() ?? false
+        defer {
+            if scopeWasStarted {
+                scopeURL?.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        os_log(.debug, log: saveLog, "renameFile: %{public}s → %{public}s", oldPath, newURL.path)
+        try FileManager.default.moveItem(at: oldURL, to: newURL)
+
+        path = newURL.path
+        reparseMetadata()
+        os_log(.debug, log: saveLog, "renameFile: completed → %{public}s", newURL.path)
+    }
+
     /// Reload from disk, discarding in-memory edits.
     func reload() throws {
         guard let path = path else { return }
@@ -180,6 +223,14 @@ final class Tab: ObservableObject, Identifiable {
         } else {
             title = "Untitled"
         }
+    }
+
+    // MARK: - Errors
+
+    enum RenameError: Error, CustomStringConvertible, LocalizedError {
+        case noPath
+        var description: String { "Cannot rename — no file path (untitled tab)" }
+        var errorDescription: String? { description }
     }
 
     // MARK: - Security scope lifecycle
